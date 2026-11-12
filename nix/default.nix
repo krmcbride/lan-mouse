@@ -9,6 +9,7 @@
   libXtst,
   wrapGAppsHook4,
   librsvg,
+  libgit2,
   git,
 }:
 let
@@ -30,6 +31,9 @@ rustPlatform.buildRustPackage {
     gtk4
     libadwaita
     librsvg
+    # shadow-rs builds libgit2-sys, which nixpkgs' cargo setup hook
+    # (LIBGIT2_NO_VENDOR) stops from compiling its vendored copy.
+    libgit2
   ]
   ++ lib.optionals stdenv.hostPlatform.isLinux [
     libX11
