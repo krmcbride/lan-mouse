@@ -220,9 +220,22 @@ fn modifier_event(
         return;
     };
     event.set_type(CGEventType::FlagsChanged);
-    event.set_flags(modifiers.flags() | CGEventFlags::CGEventFlagNonCoalesced);
+    set_modifier_flags(&event, modifiers);
     event.post(CGEventTapLocation::HID);
     log::trace!("modifiers updated: {modifiers:?}");
+}
+
+/// Posts a pointer event with the emulated modifiers.
+fn post_pointer_event(event: CGEvent, modifiers: ModifierState) {
+    set_modifier_flags(&event, modifiers);
+    event.post(CGEventTapLocation::HID);
+}
+
+/// Replaces the flags a new event inherits from the session. macOS applies
+/// posted events asynchronously, so inherited flags may still contain a
+/// modifier that was just released, and posting them would press it again.
+fn set_modifier_flags(event: &CGEvent, modifiers: ModifierState) {
+    event.set_flags(modifiers.flags() | CGEventFlags::CGEventFlagNonCoalesced);
 }
 
 fn get_display_at_point(x: CGFloat, y: CGFloat) -> Option<CGDirectDisplayID> {
@@ -344,7 +357,7 @@ impl Emulation for MacOSEmulation {
                         };
                         event.set_integer_value_field(EventField::MOUSE_EVENT_DELTA_X, dx as i64);
                         event.set_integer_value_field(EventField::MOUSE_EVENT_DELTA_Y, dy as i64);
-                        event.post(CGEventTapLocation::HID);
+                        post_pointer_event(event, self.modifier_state.get());
                     }
                     PointerEvent::Button {
                         time: _,
@@ -424,7 +437,7 @@ impl Emulation for MacOSEmulation {
                                 btn_num,
                             );
                         }
-                        event.post(CGEventTapLocation::HID);
+                        post_pointer_event(event, self.modifier_state.get());
                     }
                     PointerEvent::Axis {
                         time: _,
@@ -454,7 +467,7 @@ impl Emulation for MacOSEmulation {
                                 return Ok(());
                             }
                         };
-                        event.post(CGEventTapLocation::HID);
+                        post_pointer_event(event, self.modifier_state.get());
                     }
                     PointerEvent::AxisDiscrete120 { axis, value } => {
                         const LINES_PER_STEP: i32 = 3;
@@ -480,7 +493,7 @@ impl Emulation for MacOSEmulation {
                                 return Ok(());
                             }
                         };
-                        event.post(CGEventTapLocation::HID);
+                        post_pointer_event(event, self.modifier_state.get());
                     }
                 }
 
@@ -670,5 +683,50 @@ bitflags! {
         const Mod3Mask = (1<<5);
         const Mod4Mask = (1<<6);
         const Mod5Mask = (1<<7);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const LEFT_META: u32 = scancode::Linux::KeyLeftMeta as u32;
+
+    /// A mouse event as created while the session still reports Command.
+    fn mouse_event_with_stale_command() -> CGEvent {
+        let source = CGEventSource::new(CGEventSourceStateID::Private).unwrap();
+        let event = CGEvent::new_mouse_event(
+            source,
+            CGEventType::MouseMoved,
+            CGPoint::new(0., 0.),
+            CGMouseButton::Left,
+        )
+        .unwrap();
+        event.set_flags(CGEventFlags::CGEventFlagCommand);
+        event
+    }
+
+    #[test]
+    fn released_modifier_is_not_inherited_from_session() {
+        let modifiers = Cell::new(ModifierState::default());
+        update_modifiers(&modifiers, LEFT_META, 1);
+        update_modifiers(&modifiers, LEFT_META, 0);
+
+        let event = mouse_event_with_stale_command();
+        set_modifier_flags(&event, modifiers.get());
+
+        assert!(!event.get_flags().contains(CGEventFlags::CGEventFlagCommand));
+    }
+
+    #[test]
+    fn held_modifier_applies_to_pointer_events() {
+        let modifiers = Cell::new(ModifierState::default());
+        update_modifiers(&modifiers, LEFT_META, 1);
+
+        let event = mouse_event_with_stale_command();
+        event.set_flags(CGEventFlags::empty());
+        set_modifier_flags(&event, modifiers.get());
+
+        assert!(event.get_flags().contains(CGEventFlags::CGEventFlagCommand));
     }
 }
